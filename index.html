@@ -192,6 +192,8 @@ function pick() {
 }
 
 function next() {
+  if (recording || rec) { recording = false; finishing = false; try { rec && rec.abort(); } catch (_) {} rec = null;
+    const b = document.getElementById('micBtn'); b.classList.remove('rec'); b.textContent = '🎤 말하기'; }
   current = pick();
   shownAnswer = false;
   document.getElementById('result').innerHTML = '';
@@ -215,24 +217,58 @@ function speak(text, lang) {
 }
 function speakPrompt() { if (current) speak(mode === 1 ? current.en : current.ko, mode === 1 ? 'en-US' : 'ko-KR'); }
 
-let rec = null;
+// 🎤 한 번 누르면 듣기 시작 → 다 말하고 한 번 더 누르면 멈추고 정답·채점
+let rec = null, recording = false, finishing = false;
+let heard = [];      // 이전 인식 구간들에서 확정된 문장
+let segFinal = '', segInterim = '', segAlts = [];
 function listen() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { alert('이 브라우저는 음성 인식을 지원하지 않아요. 안드로이드 크롬에서 열어 주세요.'); return; }
   if (!current) return;
-  if (rec) { rec.stop(); return; }
+  if (recording) { finishListen(); return; }
   speechSynthesis.cancel();
-  rec = new SR();
-  rec.lang = 'en-US'; rec.interimResults = false; rec.maxAlternatives = 5;
+  recording = true; finishing = false; heard = []; segFinal = ''; segInterim = ''; segAlts = [];
   const btn = document.getElementById('micBtn');
-  btn.classList.add('rec'); btn.textContent = '⏹ 듣는 중…';
+  btn.classList.add('rec'); btn.textContent = '⏹ 다 말했으면 누르세요';
+  document.getElementById('result').innerHTML = '<div class="small">듣는 중… 천천히 끝까지 말해 보세요.</div>';
+  startSegment(SR);
+}
+function startSegment(SR) {
+  rec = new SR();
+  rec.lang = 'en-US'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 3;
+  segFinal = ''; segInterim = ''; segAlts = [];
   rec.onresult = e => {
-    const alts = [...e.results[0]].map(a => a.transcript);
-    grade(alts);
+    let fin = '', inter = '', alts = [];
+    for (const r of e.results) {
+      if (r.isFinal) { fin += r[0].transcript + ' '; alts = [...r].map(a => a.transcript); }
+      else inter += r[0].transcript + ' ';
+    }
+    segFinal = fin.trim(); segInterim = inter.trim(); if (e.results.length === 1) segAlts = alts;
+    const live = [...heard, segFinal, segInterim].filter(Boolean).join(' ');
+    document.getElementById('result').innerHTML = `<div class="small">듣는 중…</div><div style="margin-top:6px">“${esc(live)}”</div>`;
   };
-  rec.onerror = e => { document.getElementById('result').textContent = e.error === 'no-speech' ? '소리가 안 들렸어요. 다시 해 볼까요?' : '인식 오류: ' + e.error; };
-  rec.onend = () => { rec = null; btn.classList.remove('rec'); btn.textContent = '🎤 말하기'; };
+  rec.onerror = e => { if (e.error === 'not-allowed') { alert('마이크 권한을 허용해 주세요.'); recording = false; } };
+  rec.onend = () => {
+    const txt = [segFinal, segInterim].filter(Boolean).join(' ').trim();
+    if (txt) heard.push(txt);
+    rec = null;
+    if (recording && !finishing) { try { startSegment(SR); } catch (_) {} }   // 잠깐 쉬어도 계속 듣기
+    else if (finishing) doneListen();
+  };
   rec.start();
+}
+function finishListen() {
+  finishing = true; recording = false;
+  const btn = document.getElementById('micBtn');
+  btn.classList.remove('rec'); btn.textContent = '🎤 말하기';
+  if (rec) rec.stop(); else doneListen();
+}
+function doneListen() {
+  const said = heard.join(' ').trim();
+  if (!said) { document.getElementById('result').innerHTML = '소리가 안 들렸어요. 🎤 를 눌러 다시 해 볼까요?'; return; }
+  const alts = [said];
+  if (heard.length === 1) alts.push(...segAlts);
+  grade(alts);
 }
 
 // ---------- 채점 ----------
@@ -272,10 +308,11 @@ function grade(alts) {
     `<div class="score" style="color:${pass ? 'var(--ok)' : 'var(--bad)'}">${best.sc}점</div>
      <div>${msg}</div>
      <div class="small" style="margin-top:6px">내가 말한 것: “${esc(best.said)}”</div>
-     ${mode === 2 || !pass ? `<div style="margin-top:8px">${html}</div>` : ''}`;
+     <div style="margin-top:12px;padding-top:10px;border-top:1px solid #e5ebe8"><div class="small">정답</div>${html}
+       <div class="small" style="margin-top:4px">${esc(current.ko)}</div></div>`;
   shownAnswer = true;
   record(best.sc);
-  if (!pass) setTimeout(() => speak(current.en, 'en-US'), 600);
+  if (!pass || mode === 2) setTimeout(() => speak(current.en, 'en-US'), 600);
 }
 function record(sc) {
   const d = today();
