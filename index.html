@@ -47,6 +47,10 @@
   input { width:100%; padding:10px; font-size:15px; border:1px solid #ccd; border-radius:8px; }
   .small { font-size:13px; color:var(--sub); }
   .hidden { display:none; }
+  .wd { cursor:pointer; border-bottom:2px dotted #b9c8c2; border-radius:4px; }
+  .wd.sel { background:#fde68a; border-bottom-color:transparent; }
+  .wordtip { min-height:30px; margin-top:10px; font-size:21px; color:var(--main); }
+  .wordtip:empty { min-height:0; margin:0; }
   .pill { display:inline-block; font-size:12px; padding:2px 8px; border-radius:20px; background:#e5ebe8; color:var(--sub); }
 </style>
 </head>
@@ -64,6 +68,7 @@
   <div class="card" id="practice">
     <div class="meta"><span id="progressTxt">오늘 0 / 10</span><span id="srcTxt" class="pill"></span></div>
     <div class="prompt" id="prompt">불러오는 중…</div>
+    <div id="wordTip" class="wordtip"></div>
     <div class="hint" id="hint"></div>
     <div class="row">
       <button class="btn-sub" onclick="speakPrompt()">🔊 다시 듣기</button>
@@ -139,8 +144,9 @@ async function loadData() {
     const data = s ? JSON.parse(b64dec(s.content)) : { items:[] };
     items = [];
     for (const it of data.items) {
-      if (it.q_en && it.q_ko) items.push({ id: it.id + '-q', en: it.q_en, ko: it.q_ko, src: it.date + ' 질문' });
-      if (it.a_en && it.a_ko) items.push({ id: it.id + '-a', en: it.a_en, ko: it.a_ko, src: it.date + ' 답변' });
+      const w = it.words || [];
+      if (it.q_en && it.q_ko) items.push({ id: it.id + '-q', en: it.q_en, ko: it.q_ko, src: it.date + ' 질문', words: w });
+      if (it.a_en && it.a_ko) items.push({ id: it.id + '-a', en: it.a_en, ko: it.a_ko, src: it.date + ' 답변', words: w });
     }
     const p = await gh('progress.json');
     if (p) { progress = JSON.parse(b64dec(p.content)); progressSha = p.sha; }
@@ -192,8 +198,9 @@ function next() {
   document.getElementById('ansBtn').textContent = '정답 보기';
   if (!current) { setPrompt(cfg.token ? '아직 문장이 없어요. PC에서 Claude와 대화하면 쌓입니다.' : '⚙️ 설정에서 토큰을 먼저 넣어 주세요.'); return; }
   document.getElementById('srcTxt').textContent = current.src;
-  if (mode === 1) { setPrompt(current.en); hint('🔊 듣고 그대로 따라 말해 보세요.'); }
-  else { setPrompt(current.ko); hint('🇰🇷 이 말을 영어로 말해 보세요.'); }
+  const tip = current.words.length ? ' 💡 단어를 누르면 뜻이 보여요.' : '';
+  if (mode === 1) { renderPrompt(current.en, 'en'); hint('🔊 듣고 그대로 따라 말해 보세요.' + tip); }
+  else { renderPrompt(current.ko, 'ko'); hint('🇰🇷 이 말을 영어로 말해 보세요.' + tip); }
   setTimeout(speakPrompt, 300);
 }
 
@@ -315,7 +322,49 @@ function renderStats() {
   }
 }
 function setMode(m) { mode = m; localStorage.setItem('mode', m); document.getElementById('tab1').classList.toggle('on', m===1); document.getElementById('tab2').classList.toggle('on', m===2); next(); }
-function setPrompt(t) { document.getElementById('prompt').textContent = t; }
+function setPrompt(t) { document.getElementById('prompt').textContent = t; document.getElementById('wordTip').textContent = ''; }
+
+// ---------- 단어 힌트 ----------
+const clean = s => s.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+function lookup(tok, lang) {
+  const t = clean(tok).toLowerCase();
+  if (!t) return null;
+  let best = null, bestLen = 0;
+  for (const [ko, en] of current.words) {
+    if (lang === 'ko') {
+      // 한국어: 조사가 붙어도 찾도록 앞부분 일치
+      for (const part of ko.split(/\s+/)) {
+        const p = clean(part);
+        if (p.length && (t.startsWith(p) || (t.length >= 2 && p.startsWith(t))) && p.length > bestLen) { best = [ko, en]; bestLen = p.length; }
+      }
+    } else {
+      for (const ew of en.toLowerCase().split(/\s+/).map(clean)) {
+        const hit = ew === t || (t.length >= 4 && ew.length >= 4 && (t.startsWith(ew.slice(0, -1)) || ew.startsWith(t.slice(0, -1))));
+        if (hit && en.length > bestLen) { best = [en, ko]; bestLen = en.length; }
+      }
+    }
+  }
+  return best;
+}
+function renderPrompt(text, lang) {
+  const box = document.getElementById('prompt');
+  box.innerHTML = '';
+  document.getElementById('wordTip').textContent = '';
+  text.split(/(\s+)/).forEach(tok => {
+    if (!tok.trim()) { box.appendChild(document.createTextNode(tok)); return; }
+    const s = document.createElement('span');
+    s.textContent = tok; s.className = 'wd';
+    s.onclick = () => {
+      box.querySelectorAll('.wd.sel').forEach(x => x.classList.remove('sel'));
+      s.classList.add('sel');
+      const r = lookup(tok, lang);
+      const tipEl = document.getElementById('wordTip');
+      tipEl.innerHTML = r ? `<b>${esc(r[0])}</b> → ${esc(r[1])}` : `<span class="small">'${esc(clean(tok))}' 힌트가 없어요</span>`;
+      if (r && lang === 'ko') speak(r[1], 'en-US');
+    };
+    box.appendChild(s);
+  });
+}
 function hint(t) { document.getElementById('hint').textContent = t; }
 function setSync(t) { document.getElementById('syncTxt').textContent = t; }
 function esc(s) { return s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
