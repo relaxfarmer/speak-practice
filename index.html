@@ -51,18 +51,43 @@
   .wd.sel { background:#fde68a; border-bottom-color:transparent; }
   .wordtip { min-height:30px; margin-top:10px; font-size:21px; color:var(--main); }
   .wordtip:empty { min-height:0; margin:0; }
+  .tabs button { font-size:16px; padding:15px 2px; }
+  .streak { background:rgba(255,255,255,.18); color:#fff; border:0; border-radius:20px; padding:8px 14px; font-family:inherit; }
+  .cal-wrap { position:fixed; inset:0; background:rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; padding:14px; z-index:10; }
+  .cal-wrap.hidden { display:none; }
+  .cal { background:#fff; border-radius:18px; padding:18px; width:100%; max-width:460px; }
+  .cal-head { display:flex; justify-content:space-between; align-items:center; font-size:20px; margin-bottom:12px; }
+  .cal-head button { border:0; background:#e5ebe8; border-radius:10px; font-size:18px; padding:10px 16px; }
+  .cal-grid { display:grid; grid-template-columns:repeat(7,1fr); gap:4px; text-align:center; }
+  .cal-grid .wk { font-size:14px; color:var(--sub); padding:4px 0; }
+  .cal-grid .cd { min-height:54px; border-radius:10px; background:#f3f5f4; font-size:14px; padding-top:4px; color:var(--sub); }
+  .cal-grid .cd .f { font-size:22px; line-height:1.2; }
+  .cal-grid .cd.fire { background:#fff1e6; color:var(--ink); font-weight:700; }
+  .cal-grid .cd.part .f { font-size:13px; color:var(--main); }
+  .cal-grid .cd.today { outline:2px solid var(--main); }
   .pill { display:inline-block; font-size:12px; padding:2px 8px; border-radius:20px; background:#e5ebe8; color:var(--sub); }
 </style>
 </head>
 <body>
 <header>
   <h1>🗣️ 영어 말하기</h1>
-  <div class="streak" id="streak">🔥 0일</div>
+  <button class="streak" id="streak" onclick="openCal()">🔥 0일</button>
 </header>
+<div id="calBox" class="cal-wrap hidden" onclick="if(event.target===this)closeCal()">
+  <div class="cal">
+    <div class="cal-head">
+      <button onclick="calMove(-1)">◀</button><b id="calTitle"></b><button onclick="calMove(1)">▶</button>
+    </div>
+    <div class="cal-grid" id="calGrid"></div>
+    <div class="small" id="calSum" style="margin-top:10px"></div>
+    <div class="row"><button class="btn-main" onclick="closeCal()">닫기</button></div>
+  </div>
+</div>
 <main>
   <div class="tabs">
     <button id="tab1" class="on" onclick="setMode(1)">① 따라 말하기</button>
-    <button id="tab2" onclick="setMode(2)">② 한→영 말하기</button>
+    <button id="tab2" onclick="setMode(2)">② 한→영</button>
+    <button id="tab3" onclick="setMode(3)">③ 복습</button>
   </div>
 
   <div class="card" id="practice">
@@ -177,17 +202,31 @@ async function saveProgress(retry=true) {
 }
 
 // ---------- 문장 고르기 ----------
+const REVIEW_UNDER = 50;
+// 탭별 연습할 카드 목록: {…문장, m: 채점·기록할 방식(1 따라 / 2 한→영)}
+function pool(md = mode) {
+  if (md === 1) return items.map(it => ({ ...it, m: 1 }));
+  if (md === 2) return items.filter(it => progress.cards[it.id + '-1']).map(it => ({ ...it, m: 2 })); // 따라 말하기 한 문장만
+  const out = [];   // 복습: 마지막 점수가 50점 미만인 것
+  for (const it of items) for (const m of [1, 2]) {
+    const c = progress.cards[it.id + '-' + m];
+    if (c && c.last < REVIEW_UNDER) out.push({ ...it, m });
+  }
+  return out;
+}
+const keyOf = c => c.id + '-' + c.m;
 function pick() {
-  if (!items.length) return null;
+  const list = pool();
+  if (!list.length) return null;
   const now = Date.now();
   // 점수 낮거나 처음 보는 문장 우선, 최근 것 가중
-  const scored = items.map((it, i) => {
-    const c = progress.cards[it.id + '-' + mode];
-    let w = c ? (100 - c.best) + Math.min(30, (now - c.t) / 864e5) : 120;
+  const scored = list.map((it, i) => {
+    const c = progress.cards[keyOf(it)];
+    let w = c ? (100 - (mode === 3 ? c.last : c.best)) + Math.min(30, (now - c.t) / 864e5) : 120;
     w += Math.max(0, 20 - i / 5) + Math.random() * 25;
     return [w, it];
   }).sort((a,b) => b[0]-a[0]);
-  const cand = scored.slice(0, 5).map(x => x[1]).filter(x => !current || x.id !== current.id);
+  const cand = scored.slice(0, 5).map(x => x[1]).filter(x => !current || keyOf(x) !== keyOf(current));
   return cand[0] || scored[0][1];
 }
 
@@ -198,11 +237,19 @@ function next() {
   shownAnswer = false;
   document.getElementById('result').innerHTML = '';
   document.getElementById('ansBtn').textContent = '정답 보기';
-  if (!current) { setPrompt(cfg.token ? '아직 문장이 없어요. PC에서 Claude와 대화하면 쌓입니다.' : '⚙️ 설정에서 토큰을 먼저 넣어 주세요.'); return; }
-  document.getElementById('srcTxt').textContent = current.src;
+  if (!current) {
+    document.getElementById('srcTxt').textContent = ''; hint('');
+    setPrompt(!cfg.token ? '⚙️ 설정에서 토큰을 먼저 넣어 주세요.'
+      : !items.length ? '아직 문장이 없어요. PC에서 Claude와 대화하면 쌓입니다.'
+      : mode === 2 ? '① 따라 말하기를 한 문장만 여기 나와요. 먼저 따라 말하기를 해 주세요.'
+      : mode === 3 ? `복습할 문장이 없어요 🎉 (${REVIEW_UNDER}점 미만이 생기면 여기 모여요)` : '문장이 없어요.');
+    return;
+  }
+  document.getElementById('srcTxt').textContent = (mode === 3 ? (current.m === 1 ? '복습·따라 ' : '복습·한→영 ') : '') + current.src;
   const tip = current.words.length ? ' 💡 단어를 누르면 뜻이 보여요.' : '';
-  if (mode === 1) { renderPrompt(current.en, 'en'); hint('🔊 듣고 그대로 따라 말해 보세요.' + tip); }
-  else { renderPrompt(current.ko, 'ko'); hint('🇰🇷 이 말을 영어로 말해 보세요.' + tip); }
+  if (mode === 3) { const c = progress.cards[keyOf(current)]; hint(`지난 점수 ${c.last}점 → ${REVIEW_UNDER}점 넘으면 복습 끝!` + tip); }
+  if (current.m === 1) { renderPrompt(current.en, 'en'); if (mode !== 3) hint('🔊 듣고 그대로 따라 말해 보세요.' + tip); }
+  else { renderPrompt(current.ko, 'ko'); if (mode !== 3) hint('🇰🇷 이 말을 영어로 말해 보세요.' + tip); }
   setTimeout(speakPrompt, 300);
 }
 
@@ -215,7 +262,7 @@ function speak(text, lang) {
   if (v) u.voice = v;
   speechSynthesis.speak(u);
 }
-function speakPrompt() { if (current) speak(mode === 1 ? current.en : current.ko, mode === 1 ? 'en-US' : 'ko-KR'); }
+function speakPrompt() { if (current) speak(current.m === 1 ? current.en : current.ko, current.m === 1 ? 'en-US' : 'ko-KR'); }
 
 // 🎤 한 번 누르면 듣기 시작 → 다 말하고 한 번 더 누르면 멈추고 정답·채점
 let rec = null, recording = false, finishing = false;
@@ -302,8 +349,10 @@ function grade(alts) {
     const ok = best.hit.slice(k, k+n).every(Boolean); k += n;
     return `<span class="${ok ? 'w-ok' : 'w-miss'}">${esc(w)}</span>`;
   }).join(' ');
-  const pass = best.sc >= (mode === 1 ? 80 : 60);
-  const msg = best.sc >= 90 ? '완벽해요! 👏' : pass ? '좋아요! 👍' : '조금만 더! 빨간 단어를 다시 연습해 보세요.';
+  const pass = best.sc >= (current.m === 1 ? 80 : 60);
+  let msg = best.sc >= 90 ? '완벽해요! 👏' : pass ? '좋아요! 👍' : '조금만 더! 빨간 단어를 다시 연습해 보세요.';
+  if (best.sc < REVIEW_UNDER) msg += ' 📌 복습에 넣었어요.';
+  else if (mode === 3) msg += ' ✅ 복습 끝!';
   document.getElementById('result').innerHTML =
     `<div class="score" style="color:${pass ? 'var(--ok)' : 'var(--bad)'}">${best.sc}점</div>
      <div>${msg}</div>
@@ -312,14 +361,14 @@ function grade(alts) {
        <div class="small" style="margin-top:4px">${esc(current.ko)}</div></div>`;
   shownAnswer = true;
   record(best.sc);
-  if (!pass || mode === 2) setTimeout(() => speak(current.en, 'en-US'), 600);
+  if (!pass || current.m === 2) setTimeout(() => speak(current.en, 'en-US'), 600);
 }
 function record(sc) {
   const d = today();
   const day = progress.days[d] ||= { done:0, sum:0 };
   day.done++; day.sum += sc;
   progress.goal = cfg.goal;
-  const key = current.id + '-' + mode;
+  const key = keyOf(current);
   const c = progress.cards[key] || { best:0, n:0 };
   progress.cards[key] = { best: Math.max(c.best, sc), last: sc, n: c.n + 1, t: Date.now() };
   renderStats(); saveProgressSoon();
@@ -346,7 +395,9 @@ function streak() {
 function renderStats() {
   const d = progress.days[today()] || { done:0 };
   document.getElementById('progressTxt').textContent = `오늘 ${d.done} / ${cfg.goal}` + (d.done >= cfg.goal ? ' ✅' : '');
-  document.getElementById('streak').textContent = `🔥 ${streak()}일 연속`;
+  document.getElementById('streak').textContent = `🔥 ${streak()}일 연속 📅`;
+  const rv = pool(3).length;
+  document.getElementById('tab3').textContent = '③ 복습' + (rv ? ` ${rv}` : '');
   const box = document.getElementById('days'); box.innerHTML = '';
   const t = new Date(today() + 'T00:00:00Z');
   for (let i = 27; i >= 0; i--) {
@@ -358,7 +409,34 @@ function renderStats() {
     box.appendChild(el);
   }
 }
-function setMode(m) { mode = m; localStorage.setItem('mode', m); document.getElementById('tab1').classList.toggle('on', m===1); document.getElementById('tab2').classList.toggle('on', m===2); next(); }
+function setMode(m) {
+  mode = m; localStorage.setItem('mode', m);
+  for (const i of [1, 2, 3]) document.getElementById('tab' + i).classList.toggle('on', m === i);
+  current = null; next();
+}
+
+// ---------- 달력 (🔥 = 하루 목표 달성) ----------
+let calMonth = null;
+function openCal() { const t = today(); calMonth = [+t.slice(0,4), +t.slice(5,7) - 1]; renderCal(); document.getElementById('calBox').classList.remove('hidden'); }
+function closeCal() { document.getElementById('calBox').classList.add('hidden'); }
+function calMove(d) { let [y, m] = calMonth; m += d; if (m < 0) { m = 11; y--; } if (m > 11) { m = 0; y++; } calMonth = [y, m]; renderCal(); }
+function renderCal() {
+  const [y, m] = calMonth, t = today();
+  document.getElementById('calTitle').textContent = `${y}년 ${m + 1}월`;
+  const g = document.getElementById('calGrid');
+  g.innerHTML = '일월화수목금토'.split('').map(w => `<div class="wk">${w}</div>`).join('');
+  const first = new Date(Date.UTC(y, m, 1)).getUTCDay(), last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  for (let i = 0; i < first; i++) g.insertAdjacentHTML('beforeend', '<div></div>');
+  let fires = 0, total = 0;
+  for (let d = 1; d <= last; d++) {
+    const k = `${y}-${String(m + 1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+    const n = progress.days[k]?.done || 0;
+    const fire = n >= cfg.goal; if (fire) fires++; total += n;
+    const cls = 'cd' + (fire ? ' fire' : n ? ' part' : '') + (k === t ? ' today' : '');
+    g.insertAdjacentHTML('beforeend', `<div class="${cls}">${d}<div class="f">${fire ? '🔥' : n ? n + '개' : ''}</div></div>`);
+  }
+  document.getElementById('calSum').textContent = `🔥 목표(${cfg.goal}문장) 달성 ${fires}일 · 이달 연습 ${total}문장 · 지금 ${streak()}일 연속`;
+}
 function setPrompt(t) { document.getElementById('prompt').textContent = t; document.getElementById('wordTip').textContent = ''; }
 
 // ---------- 단어 힌트 ----------
