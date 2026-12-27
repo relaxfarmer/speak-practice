@@ -216,6 +216,7 @@ async function saveProgress(retry=true) {
     });
     if (r.status === 409 || r.status === 422) { // sha 충돌 → 최신으로 다시
       const p = await gh('progress.json'); progressSha = p && p.sha;
+      if (p) progress = mergeProgress(JSON.parse(b64dec(p.content)), progress); // PC에서 바뀐 값(말해보카 기록 등)을 지우지 않도록 합침
       if (retry) return saveProgress(false);
     }
     if (!r.ok) throw new Error(r.status);
@@ -408,9 +409,26 @@ function toggleAnswer() {
 }
 
 // ---------- 화면 ----------
+function mergeProgress(remote, local) {
+  const out = { ...remote, ...local };
+  for (const k of Object.keys(remote)) if (!(k in local)) out[k] = remote[k];
+  if (remote.ext) out.ext = remote.ext;
+  out.days = { ...(remote.days || {}) };
+  for (const [d, v] of Object.entries(local.days || {})) if (!out.days[d] || v.done >= out.days[d].done) out.days[d] = v;
+  out.cards = { ...(remote.cards || {}) };
+  for (const [k, v] of Object.entries(local.cards || {})) if (!out.cards[k] || (v.t || 0) >= (out.cards[k].t || 0)) out.cards[k] = v;
+  return out;
+}
+// 다른 앱(말해보카) 연속 학습: ext = { name, until:'YYYY-MM-DD', days: N } → until까지 N일 연속으로 침
+function extDay(d) {
+  const e = progress.ext; if (!e || !e.until || !e.days) return false;
+  const until = new Date(e.until + 'T00:00:00Z'), x = new Date(d + 'T00:00:00Z');
+  const diff = Math.round((until - x) / 864e5);
+  return diff >= 0 && diff < e.days;
+}
 function streak() {
   let n = 0; const t = new Date(today() + 'T00:00:00Z');
-  const ok = d => (progress.days[d]?.done || 0) >= cfg.goal;
+  const ok = d => (progress.days[d]?.done || 0) >= cfg.goal || extDay(d);
   let cur = new Date(t);
   if (!ok(cur.toISOString().slice(0,10))) cur.setUTCDate(cur.getUTCDate()-1); // 오늘 아직이면 어제부터
   while (ok(cur.toISOString().slice(0,10))) { n++; cur.setUTCDate(cur.getUTCDate()-1); }
@@ -428,7 +446,7 @@ function renderStats() {
     const x = new Date(t); x.setUTCDate(x.getUTCDate() - i);
     const k = x.toISOString().slice(0,10);
     const el = document.createElement('div');
-    el.className = 'day' + ((progress.days[k]?.done || 0) >= cfg.goal ? ' done' : '');
+    el.className = 'day' + ((progress.days[k]?.done || 0) >= cfg.goal || extDay(k) ? ' done' : '');
     el.title = k + ' : ' + (progress.days[k]?.done || 0) + '문장';
     box.appendChild(el);
   }
@@ -528,11 +546,13 @@ function renderCal() {
   for (let d = 1; d <= last; d++) {
     const k = `${y}-${String(m + 1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
     const n = progress.days[k]?.done || 0;
-    const fire = n >= cfg.goal; if (fire) fires++; total += n;
+    const fire = n >= cfg.goal || extDay(k); if (fire) fires++; total += n;
     const cls = 'cd' + (fire ? ' fire' : n ? ' part' : '') + (k === t ? ' today' : '');
     g.insertAdjacentHTML('beforeend', `<div class="${cls}">${d}<div class="f">${fire ? '🔥' : n ? n + '개' : ''}</div></div>`);
   }
-  document.getElementById('calSum').textContent = `🔥 목표(${cfg.goal}문장) 달성 ${fires}일 · 이달 연습 ${total}문장 · 지금 ${streak()}일 연속`;
+  const e = progress.ext;
+  document.getElementById('calSum').textContent = `🔥 이달 ${fires}일 · 이달 연습 ${total}문장 · 지금 ${streak()}일 연속`
+    + (e && e.days ? ` (${e.name || '이전 앱'} ${e.days}일 포함, ${e.until}까지)` : '');
 }
 function setPrompt(t) { document.getElementById('prompt').textContent = t; document.getElementById('wordTip').textContent = ''; }
 
